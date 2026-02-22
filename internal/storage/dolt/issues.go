@@ -144,6 +144,25 @@ func (s *DoltStore) CreateIssuesWithFullOptions(ctx context.Context, issues []*t
 		return nil
 	}
 
+	// Mixed batch: route ephemeral issues to createWisp individually,
+	// then continue with only non-ephemeral issues in the batch path.
+	// Without this, ephemeral issues in mixed batches would be inserted
+	// into the issues table with no ID generation (bd-dcw).
+	var nonEphIssues []*types.Issue
+	for _, issue := range issues {
+		if issue.Ephemeral {
+			if err := s.createWisp(ctx, issue, actor); err != nil {
+				return err
+			}
+		} else {
+			nonEphIssues = append(nonEphIssues, issue)
+		}
+	}
+	issues = nonEphIssues
+	if len(issues) == 0 {
+		return nil
+	}
+
 	// Fetch custom statuses and types for validation
 	customStatuses, err := s.GetCustomStatuses(ctx)
 	if err != nil {

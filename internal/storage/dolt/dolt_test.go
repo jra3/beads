@@ -1498,3 +1498,115 @@ func TestCloseWithTimeout(t *testing.T) {
 		_ = originalTimeout // silence unused warning
 	})
 }
+
+// TestCreateEphemeralIssueGeneratesID verifies that creating an ephemeral issue
+// with an empty ID correctly generates a wisp-format ID (prefix-wisp-xxx).
+// Regression test for bd-dcw: empty ID was previously inserted into the
+// ephemeral store, causing UNIQUE constraint violations on second insert.
+func TestCreateEphemeralIssueGeneratesID(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+
+	ctx := context.Background()
+
+	t.Run("CreateIssue generates wisp ID", func(t *testing.T) {
+		issue := &types.Issue{
+			Title:     "Test ephemeral ID generation",
+			Status:    types.StatusOpen,
+			Priority:  2,
+			IssueType: types.TypeTask,
+			Ephemeral: true,
+		}
+
+		if err := store.CreateIssue(ctx, issue, "tester"); err != nil {
+			t.Fatalf("CreateIssue failed: %v", err)
+		}
+
+		if issue.ID == "" {
+			t.Fatal("expected ID to be generated, got empty string")
+		}
+		if !IsEphemeralID(issue.ID) {
+			t.Errorf("expected ephemeral ID (containing -wisp-), got %q", issue.ID)
+		}
+
+		// Verify the issue can be retrieved
+		got, err := store.GetIssue(ctx, issue.ID)
+		if err != nil {
+			t.Fatalf("failed to retrieve created wisp: %v", err)
+		}
+		if got.Title != issue.Title {
+			t.Errorf("title mismatch: got %q, want %q", got.Title, issue.Title)
+		}
+	})
+
+	t.Run("second ephemeral insert gets unique ID", func(t *testing.T) {
+		issue1 := &types.Issue{
+			Title:     "First ephemeral",
+			Status:    types.StatusOpen,
+			Priority:  2,
+			IssueType: types.TypeTask,
+			Ephemeral: true,
+		}
+		issue2 := &types.Issue{
+			Title:     "Second ephemeral",
+			Status:    types.StatusOpen,
+			Priority:  2,
+			IssueType: types.TypeTask,
+			Ephemeral: true,
+		}
+
+		if err := store.CreateIssue(ctx, issue1, "tester"); err != nil {
+			t.Fatalf("first CreateIssue failed: %v", err)
+		}
+		if err := store.CreateIssue(ctx, issue2, "tester"); err != nil {
+			t.Fatalf("second CreateIssue failed: %v", err)
+		}
+
+		if issue1.ID == "" || issue2.ID == "" {
+			t.Fatal("expected both IDs to be generated")
+		}
+		if issue1.ID == issue2.ID {
+			t.Errorf("expected unique IDs, both got %q", issue1.ID)
+		}
+	})
+
+	t.Run("mixed batch routes ephemeral to wisps", func(t *testing.T) {
+		ephIssue := &types.Issue{
+			Title:     "Batch ephemeral",
+			Status:    types.StatusOpen,
+			Priority:  2,
+			IssueType: types.TypeTask,
+			Ephemeral: true,
+		}
+		regIssue := &types.Issue{
+			ID:        "test-mixbatch1",
+			Title:     "Batch regular",
+			Status:    types.StatusOpen,
+			Priority:  2,
+			IssueType: types.TypeTask,
+		}
+
+		if err := store.CreateIssuesWithFullOptions(ctx, []*types.Issue{ephIssue, regIssue}, "tester", storage.BatchCreateOptions{
+			OrphanHandling:       storage.OrphanAllow,
+			SkipPrefixValidation: true,
+		}); err != nil {
+			t.Fatalf("CreateIssuesWithFullOptions failed: %v", err)
+		}
+
+		if ephIssue.ID == "" {
+			t.Fatal("expected ephemeral issue ID to be generated")
+		}
+		if !IsEphemeralID(ephIssue.ID) {
+			t.Errorf("expected ephemeral ID (containing -wisp-), got %q", ephIssue.ID)
+		}
+
+		// Verify ephemeral issue was routed to wisps table (not issues table)
+		got, err := store.GetIssue(ctx, ephIssue.ID)
+		if err != nil {
+			t.Fatalf("failed to retrieve ephemeral issue: %v", err)
+		}
+		if !got.Ephemeral {
+			t.Error("expected ephemeral flag to be set on retrieved issue")
+		}
+	})
+}
